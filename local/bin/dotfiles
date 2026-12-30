@@ -1,19 +1,17 @@
 #!/usr/bin/env sh
 
-# Resolve DOTFILES_DIR to the script's source directory, following symlinks
-# This ensures the script works regardless of where it's called from or whether it's symlinked
+# Find the script directory when invoked through the installed symlink.
 get_script_path() {
-    local SCRIPT_PATH="$0"
-    while [ -L "$SCRIPT_PATH" ]; do
-        SCRIPT_PATH="$(readlink "$SCRIPT_PATH")"
-    done
-    echo "$(dirname "$SCRIPT_PATH")"
+  script_path="$0"
+  while [ -L "$script_path" ]; do
+    script_path="$(readlink "$script_path")"
+  done
+  dirname "$script_path"
 }
 
 DOTFILES_DIR="$(cd "$(get_script_path)/../.." && pwd)"
 
-# Function to link files from a source directory to a destination directory.
-# Usage: link_files SOURCE_DIR DEST_DIR
+# Link each source entry unless a regular file or directory is already there.
 link_files() {
   src_dir="$1"
   dest_dir="$2"
@@ -38,8 +36,7 @@ link_files() {
   done
 }
 
-# Function to unlink files in a destination directory that point to a source directory.
-# Usage: unlink_files SOURCE_DIR DEST_DIR
+# Remove only symlinks that still point to this checkout.
 unlink_files() {
   src_dir="$1"
   dest_dir="$2"
@@ -59,6 +56,24 @@ case "$1" in
   install)
     link_files "$DOTFILES_DIR/config" "$XDG_CONFIG_HOME"
     link_files "$DOTFILES_DIR/local/bin" "$XDG_BIN_HOME"
+
+    # Alacritty only watches imports that exist when the window opens.
+    alacritty="$XDG_CONFIG_HOME/alacritty"
+    if [ "$(readlink "$alacritty")" = "$DOTFILES_DIR/config/alacritty" ]; then
+      state="$HOME/.local/state/catppuccin"
+      mkdir -p "$state" || exit 1
+      cp -T --update=none "$alacritty/themes/catppuccin/catppuccin-mocha.toml" \
+        "$state/alacritty.toml" || exit 1
+    fi
+
+    # Give Helix a theme before the first Sway login. Keep the last selection.
+    helix="$XDG_CONFIG_HOME/helix"
+    if [ "$(readlink "$helix")" = "$DOTFILES_DIR/config/helix" ] &&
+       [ ! -L "$helix/themes" ] && [ ! -L "$helix/themes/catppuccin_current.toml" ] &&
+       [ ! -e "$helix/themes/catppuccin_current.toml" ]; then
+      mkdir -p "$helix/themes" &&
+        (set -C; printf 'inherits = "catppuccin_mocha"\n' > "$helix/themes/catppuccin_current.toml")
+    fi
     ;;
   uninstall)
     unlink_files "$DOTFILES_DIR/config" "$XDG_CONFIG_HOME"

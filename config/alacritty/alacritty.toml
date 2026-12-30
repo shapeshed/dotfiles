@@ -20,4 +20,5 @@ key = "Minus"
 mods = "Control"
 
 [general]
-import = ["/home/go/.config/alacritty/themes/catppuccin/catppuccin-mocha.toml"]
+live_config_reload = true
+import = ["themes/catppuccin/catppuccin-mocha.toml", "~/.local/state/catppuccin/alacritty.toml"]

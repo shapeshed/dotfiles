@@ -1,42 +1,153 @@
 #!/bin/sh
-# Toggle dark and light themes for firefox, tmux, alacritty,
-# and (neo)vim. Either run it from a shell or add a keybinding
-# in tmux / alacritty
+# USAGE:
+#   Usage: @SCRIPT_NAME@ [--sync | -h | --help]
+#
+# DESCRIPTION:
+#   Switch between Catppuccin Mocha and Latte.
+#
+# DETAILS:
+#   With no options, toggle the desktop colour preference and update
+#   Alacritty and tmux. Vim and Neovim follow changes inside tmux.
+#   In an open Helix session, run :config-reload. The switcher only
+#   updates the generated theme in this checkout's linked Helix config.
+#
+# OPTIONS:
+#       --sync    Apply the saved desktop preference without changing it.
+#   -h, --help    Show this help text and exit.
+#
+# ENVIRONMENT:
+#   XDG_CONFIG_HOME    Configuration directory. Defaults to ~/.config.
+# ENDUSAGE
 
-LIGHTTHEME="catppuccin-latte"
-DARKTHEME="catppuccin-mocha"
-HELIXLIGHTTHEME="catppuccin_latte"
-HELIXDARKTHEME="catppuccin_mocha"
+set -eu
 
-HELIXCONF="${XDG_CONFIG_HOME}/helix/config.toml"
-VIMCONF="${XDG_CONFIG_HOME}/nvim/lua/config/set.lua"
-ALACRITTYCONF="${XDG_CONFIG_HOME}/alacritty/alacritty.toml"
-TMUXCONF="${XDG_CONFIG_HOME}/tmux/tmux.conf"
-CURRENT_MODE=$(gsettings get org.gnome.desktop.interface color-scheme)
-
-# Function to switch theme in n(v)im panes inside tmux
-switch_vim_theme() {
-  theme_for_vim_panes="$1"
-  tmux list-panes -a -F '#{pane_id} #{pane_current_command}' |
-    grep vim | # this captures vim and nvim
-    cut -d ' ' -f 1 |
-    xargs -I PANE tmux send-keys -t PANE ESCAPE \
-      ":set background=${theme_for_vim_panes}" ENTER
+# Print the embedded command usage.
+usage() {
+  SCRIPT_NAME="${0##*/}" awk '
+    /^# USAGE:/ { printing = 1; next }
+    printing && /^# ENDUSAGE/ { exit }
+    printing {
+      sub(/^#[ ]?/, "")
+      if (match($0, /@SCRIPT_NAME@/)) {
+        print substr($0, 1, RSTART - 1) ENVIRON["SCRIPT_NAME"] substr($0, RSTART + RLENGTH)
+        next
+      }
+      print
+    }
+  ' < "$0"
 }
 
-# Toggle logic based on current mode
-if [ "$CURRENT_MODE" = "'prefer-dark'" ]; then
-  gsettings set org.gnome.desktop.interface color-scheme 'prefer-light'
-  sed -i "s/${DARKTHEME}/${LIGHTTHEME}/" "$ALACRITTYCONF" "$TMUXCONF"
-  sed -i "s/${HELIXDARKTHEME}/${HELIXLIGHTTHEME}/" "$HELIXCONF"
-  sed -i 's/dark/light/' "$VIMCONF"
-  switch_vim_theme "light"
-else
-  gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'
-  sed -i "s/${LIGHTTHEME}/${DARKTHEME}/" "$ALACRITTYCONF" "$TMUXCONF"
-  sed -i "s/${HELIXLIGHTTHEME}/${HELIXDARKTHEME}/" "$HELIXCONF"
-  sed -i 's/light/dark/' "$VIMCONF"
-  switch_vim_theme "dark"
+# Let Alacritty parse the TOML, then check the RGB values in these palettes.
+check_palette() {
+  alacritty migrate --dry-run --skip-imports --config-file "$1" >/dev/null
+  awk -F '[[:space:]]*=[[:space:]]*' '
+    /^[[:space:]]*(#|$)/ { next }
+    { sub(/^[[:space:]]+/, "") }
+    /^\[/ { primary = /^\[colors\.primary\]/; next }
+    $1 == "index" && $2 ~ /^[0-9]+[[:space:]]*(#.*)?$/ { next }
+    $2 !~ /^"#[[:xdigit:]]{6}"[[:space:]]*(#.*)?$/ { invalid = 1 }
+    primary && $1 == "background" { bg = 1 }
+    primary && $1 == "foreground" { fg = 1 }
+    END { exit invalid || !bg || !fg }
+  ' "$1" || {
+    printf 'Invalid Alacritty colours in %s\n' "$source_palette" >&2
+    exit 1
+  }
+}
+
+# Leave skipped installations, symlinks and hand-edited Helix themes alone.
+stage_helix() {
+  [ -L "$config/helix" ] || return 0
+  script=$(realpath "$0")
+  [ "$(realpath "$config/helix")" = "${script%/local/bin/*}/config/helix" ] || return 0
+  [ ! -L "$helix" ] && [ ! -L "$theme" ] || return 0
+  if [ -e "$theme" ]; then
+    if [ ! -f "$theme" ]; then
+      printf 'Expected a regular file: %s\n' "$theme" >&2
+      exit 1
+    fi
+    case "$(cat "$theme")" in
+      'inherits = "catppuccin_mocha"'|'inherits = "catppuccin_latte"') ;;
+      *) return 0 ;;
+    esac
+  fi
+  mkdir -p "$helix"
+  next_helix=$(mktemp "$helix/.catppuccin_current.XXXXXXXX")
+  printf 'inherits = "catppuccin_%s"\n' "$flavour" > "$next_helix"
+}
+
+# Remove staged files and the temporary tmux socket on exit.
+cleanup() {
+  rm -f -- "$next_palette" "$next_helix"
+  if [ -n "$check_dir" ]; then
+    rm -f -- "$check_dir/theme.conf" "$check_dir/socket"
+    rmdir "$check_dir"
+  fi
+}
+
+case "$#:${1-}" in
+  0:) action=toggle ;;
+  1:--sync) action=sync ;;
+  1:-h|1:--help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+config=${XDG_CONFIG_HOME:-"$HOME/.config"}
+# Alacritty imports a literal path and cannot expand XDG_STATE_HOME.
+state="$HOME/.local/state/catppuccin"
+helix="$config/helix/themes"
+mkdir -p "$state"
+exec 9>>"$state/lock"
+flock 9
+
+schema=org.gnome.desktop.interface
+preference=$(gsettings get "$schema" color-scheme)
+mode=dark
+if [ "$preference" = "'prefer-light'" ]; then mode=light; fi
+if [ "$action" = toggle ]; then
+  if [ "$mode" = light ]; then mode=dark; else mode=light; fi
+fi
+if [ "$mode" = light ]; then flavour=latte; else flavour=mocha; fi
+
+source_palette="$config/alacritty/themes/catppuccin/catppuccin-$flavour.toml"
+palette="$state/alacritty.toml"
+theme="$helix/catppuccin_current.toml"
+if [ -d "$palette" ]; then
+  printf 'Expected a file, found a directory: %s\n' "$palette" >&2
+  exit 1
 fi
 
-tmux source-file "$TMUXCONF"
+next_palette=
+next_helix=
+check_dir=
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+next_palette=$(mktemp "$state/.alacritty.XXXXXXXX")
+cp "$source_palette" "$next_palette"
+check_palette "$next_palette"
+stage_helix
+
+# Check the palette even before the first tmux session at login. A private
+# server catches invalid colours that "source-file -n" accepts.
+if command -v tmux >/dev/null; then
+  check_dir=$(mktemp -d /tmp/toggle-theme.XXXXXXXX)
+  tmux_theme="$check_dir/theme.conf"
+  cp "$config/tmux/catppuccin-$flavour.conf" "$tmux_theme"
+  bg=$(tmux -S "$check_dir/socket" -f /dev/null start-server \; \
+    source-file "$tmux_theme" \; show-option -gqv status-bg)
+  if [ "$bg" = default ] || [ -z "$bg" ]; then
+    printf 'Missing tmux background for %s\n' "$flavour" >&2
+    exit 1
+  fi
+fi
+
+if [ "$action" = toggle ]; then
+  gsettings set "$schema" color-scheme "prefer-$mode"
+fi
+mv -T "$next_palette" "$palette"
+if [ -n "$next_helix" ]; then mv -T "$next_helix" "$theme"; fi
+
+if tmux has-session 2>/dev/null; then
+  tmux source-file "$tmux_theme"
+  tmux set-option -g @flavour "$flavour" \; wait-for -S palette-changed
+fi
