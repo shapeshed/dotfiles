@@ -103,6 +103,8 @@ config/xbuild/
 config/yarn/
 config/zoomus.conf
 config/helix/runtime/
+config/helix/themes/catppuccin_current.toml
+config/helix/themes/.catppuccin_current.????????
 config/neomutt/oauth
 
 

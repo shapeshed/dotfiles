@@ -1,6 +1,6 @@
 " Name: catppuccin_latte.vim
 
-set background=dark
+set background=light
 hi clear
 
 if exists('syntax on')
@@ -39,6 +39,7 @@ let s:base = "#EFF1F5"
 let s:mantle = "#E6E9EF"
 let s:crust = "#DCE0E8"
 
+" Apply only the colours and attributes supplied for this highlight group.
 function! s:hi(group, guisp, guifg, guibg, gui, cterm)
   let cmd = ""
   if a:guisp != ""

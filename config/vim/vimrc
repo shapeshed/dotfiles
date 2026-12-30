@@ -13,19 +13,18 @@ filetype plugin indent on             " allow plugins to determine indentation
 let mapleader = ","                   " Set leader to ,
 let g:netrw_banner = 0                " disable_banner in filebrowser
 
+" Return the current branch name without a trailing newline.
 function! GitBranch()
   return system("git rev-parse --abbrev-ref HEAD 2>/dev/null | tr -d '\n'")
 endfunction
 
+" Add spacing to the status line only when there is a branch to show.
 function! StatuslineGit()
   let l:branchname = GitBranch()
   return strlen(l:branchname) > 0?'  '.l:branchname.' ':''
 endfunction
 
-colorscheme catppuccin_mocha
-
 set autoindent                        " Copy indent from current line on <CR>
-set background=dark                   " Set dark background
 set belloff=all                       " Silence terminal bell
 set cursorline                        " Highlight cursor line
 set encoding=utf-8                    " Set character encoding
@@ -66,6 +65,7 @@ set statusline+=\
 set swapfile                          " Save a swapfile
 set tabstop=2                         " The number of spaces that a <Tab> counts for
 set termguicolors
+runtime catppuccin-switch.vim
 set ttimeout                          " Timeout key sequences
 set ttimeoutlen=50                    " Timout after 50 milliseconds
 set wildignore+=*node_modules/**      " Ignore node_modules
